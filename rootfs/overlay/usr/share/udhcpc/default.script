@@ -1,0 +1,21 @@
+#!/bin/sh
+# Called by udhcpc to apply or drop a DHCP lease. The variables (interface, ip,
+# subnet, router, dns) are provided by udhcpc in the environment.
+# shellcheck disable=SC2154
+case "$1" in
+  # The interface must be up, without address, before a lease can be requested.
+  deconfig)
+    ifconfig "$interface" 0.0.0.0 up
+    ;;
+  # Same handling for a new lease and a renewal: the values may have changed.
+  bound | renew)
+    ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+    if [ -n "$router" ]; then
+      while route del default 2>/dev/null; do :; done
+      route add default gw "${router%% *}" dev "$interface"
+    fi
+    # /etc is read-only: /etc/resolv.conf is a link to this file.
+    : >/run/resolv.conf
+    for server in $dns; do echo "nameserver $server" >>/run/resolv.conf; done
+    ;;
+esac

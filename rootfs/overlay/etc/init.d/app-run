@@ -1,0 +1,42 @@
+#!/bin/sh
+# Run the analyser application. init restarts this script whenever it exits.
+#
+# The application is not part of this repository: assemble-rootfs.sh installs it
+# as /usr/local/bin/spotsulf when given --app. Without it the script only waits,
+# so that init does not spin.
+app=/usr/local/bin/spotsulf
+config=/etc/spotsulf/spotsulf.toml
+
+if [ ! -x "$app" ] || [ ! -f "$config" ]; then
+  sleep 3600
+  exit 0
+fi
+
+# The CrystalFontz display is a USB serial port that the application cannot
+# configure itself: 19200 baud, 8N1, raw, no echo (an echoing line would send
+# the bytes of the display back to it).
+#
+# USB enumeration may still be in progress right after boot, so wait up to 5 s
+# for the port, but only on the first start: a restart after a crash must not be
+# delayed, the watchdog may be armed. Without a display the measurement starts
+# all the same. A display plugged in later needs a restart of the application.
+display=/dev/ttyUSB0
+if [ ! -e /run/app-started ]; then
+  : >/run/app-started
+  i=0
+  while [ ! -c "$display" ] && [ "$i" -lt 5 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+if [ -c "$display" ]; then
+  stty -F "$display" 19200 cs8 -parenb -cstopb raw -echo
+else
+  logger -t app-run "display $display not found"
+fi
+
+# Pause before a restart, so that a crash loop leaves the console usable.
+"$app" run --config "$config"
+status=$?
+logger -t app-run "spotsulf exited with status $status"
+sleep 2

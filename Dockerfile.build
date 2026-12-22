@@ -1,0 +1,9 @@
+# Build environment for macOS and Windows developers (used by scripts/in-docker.sh).
+# It contains host packages only: the cross toolchain is downloaded by
+# scripts/fetch-toolchain.sh and the sources by the build scripts.
+#
+# linux/amd64 is forced: syslinux, needed to make the image bootable, only
+# exists for x86 hosts.
+FROM --platform=linux/amd64 ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+COPY scripts/install-build-deps.sh /tmp/
+RUN sh /tmp/install-build-deps.sh && rm -rf /var/lib/apt/lists/*

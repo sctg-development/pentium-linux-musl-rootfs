@@ -1,0 +1,69 @@
+#!/bin/sh
+# Boot sequence of the analyser, run once by init.
+#
+# The root file system stays read-only: the instrument is switched off without
+# warning and a read-only system partition cannot be damaged by it. Everything
+# that must persist lives on the data partition (label "data"), mounted at /data.
+# No step aborts the boot: an analyser that measures without network is better
+# than one that does not start.
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp
+mount -t tmpfs -o mode=755,size=4m tmpfs /run
+mount -t tmpfs -o mode=755,size=8m tmpfs /var/log
+hostname -F /etc/hostname
+
+# Logs go to memory only, to spare the CompactFlash.
+syslogd -s 200 -b 2
+klogd
+
+# --- Data partition -----------------------------------------------------------
+# Repair it first (-p: only safe automatic repairs). It is never reformatted
+# automatically: it holds the calibration of the instrument. If it cannot be
+# mounted, run from memory and say so loudly.
+data_dev="$(findfs LABEL=data 2>/dev/null)"
+if [ -n "$data_dev" ]; then
+  e2fsck -p "$data_dev" >/run/e2fsck.log 2>&1
+  status=$?
+  [ "$status" -le 1 ] || echo "WARNING: e2fsck of the data partition returned $status" >/dev/console
+fi
+if [ -z "$data_dev" ] || ! mount -t ext4 -o noatime,nosuid,nodev "$data_dev" /data; then
+  echo "ERROR: data partition unavailable, settings will be lost at power off" >/dev/console
+  mount -t tmpfs -o mode=755,size=8m tmpfs /data
+fi
+mkdir -p /data/etc/spotsulf /data/var/spotsulf /data/dropbear /data/ssh
+chmod 700 /data/ssh /data/dropbear
+
+# --- Network ------------------------------------------------------------------
+# /data/network.conf may set ADDRESS, NETMASK and GATEWAY for a fixed address;
+# without it the address comes from DHCP, in the background.
+ifconfig lo 127.0.0.1 up
+if [ -e /sys/class/net/eth0 ]; then
+  ADDRESS="" NETMASK="255.255.255.0" GATEWAY=""
+  # shellcheck disable=SC1091
+  [ -f /data/network.conf ] && . /data/network.conf
+  if [ -n "$ADDRESS" ]; then
+    ifconfig eth0 "$ADDRESS" netmask "$NETMASK" up
+    [ -n "$GATEWAY" ] && route add default gw "$GATEWAY"
+  else
+    ifconfig eth0 up
+    udhcpc -b -i eth0 -s /usr/share/udhcpc/default.script >/dev/null 2>&1
+  fi
+fi
+
+# --- Time ---------------------------------------------------------------------
+# The kernel already set the clock from the RTC; NTP only when configured.
+if [ -f /data/ntp.conf ]; then
+  ntpd -p "$(head -n 1 /data/ntp.conf)"
+fi
+
+# --- SSH ----------------------------------------------------------------------
+# Public keys only (-s), from /data/ssh/authorized_keys. -R creates the host
+# keys on first boot, on the data partition so that they stay stable.
+dropbear -s -R
+
+# The automated boot test waits for this line.
+echo "rootfs-ready: $(cat /etc/rootfs-version)" >/dev/console

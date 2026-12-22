@@ -1,0 +1,185 @@
+# Kernel options applied on top of "make tinyconfig" (scripts/build-kernel.sh).
+#
+# Everything is built in (no modules, no initramfs): the hardware of the fleet is
+# known, and a single bzImage cannot get out of step with a module directory.
+# Targets: Advantech PCM-3370 (Celeron, VIA chipset), VersaLogic Geode LX800
+# (AMD CS5536) and QEMU for the automated boot test.
+
+# --- CPU ---------------------------------------------------------------------
+# The Pentium with TSC is the common denominator of both boards. Choosing the
+# Geode-specific CPU type would make the kernel fail on the Celeron board.
+CONFIG_M586TSC=y
+CONFIG_X86_GENERIC=y
+# CONFIG_SMP is not set
+# The boards have at most 1 GB; symmetric multiprocessing and an FPU emulator
+# are useless on a Pentium-class single core with an x87 unit.
+CONFIG_HIGHMEM4G=n
+CONFIG_PREEMPT_VOLUNTARY=y
+CONFIG_HZ_250=y
+# Without it every sleep is rounded up to the 4 ms tick: the 10 ms pause of the
+# measurement loop would last 12 to 16 ms, giving fewer points per curve.
+CONFIG_HIGH_RES_TIMERS=y
+CONFIG_MATH_EMULATION=n
+
+# --- Base system -------------------------------------------------------------
+CONFIG_PRINTK=y
+CONFIG_PRINTK_TIME=y
+CONFIG_BUG=y
+# tinyconfig removes these system calls, which musl, BusyBox or Dropbear use.
+CONFIG_SHMEM=y
+CONFIG_FILE_LOCKING=y
+CONFIG_INOTIFY_USER=y
+CONFIG_AIO=y
+CONFIG_PROC_SYSCTL=y
+# Chipset workarounds: old BIOSes rely on them.
+CONFIG_PCI_QUIRKS=y
+# The regular allocator: the "tiny" one trades robustness for a few kilobytes.
+# CONFIG_SLUB_TINY is not set
+CONFIG_BINFMT_ELF=y
+CONFIG_BINFMT_SCRIPT=y
+CONFIG_FUTEX=y
+# Event interfaces used by the application's runtime and by BusyBox.
+CONFIG_EPOLL=y
+CONFIG_SIGNALFD=y
+CONFIG_TIMERFD=y
+CONFIG_EVENTFD=y
+CONFIG_POSIX_TIMERS=y
+# Indispensable despite the name: on 32-bit x86, musl calls the original
+# nanosleep (32-bit time) whenever the value fits. Without it every sleep fails
+# at once and BusyBox ignores the error: init spins and no script can wait.
+CONFIG_COMPAT_32BIT_TIME=y
+CONFIG_ADVISE_SYSCALLS=y
+CONFIG_MULTIUSER=y
+CONFIG_SYSVIPC=y
+# Smallest kernel file; decompression time is negligible here.
+CONFIG_KERNEL_XZ=y
+CONFIG_BLOCK=y
+# Reboot by itself after a panic: the instrument runs unattended.
+CONFIG_PANIC_TIMEOUT=10
+
+# --- Pseudo file systems -----------------------------------------------------
+# devtmpfs is mounted by the kernel so that /dev exists before init.
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+
+# --- Buses and storage (CompactFlash seen as an IDE disk) ---------------------
+CONFIG_PCI=y
+CONFIG_ISA=y
+# The SCSI disk layer is required by libata even though no SCSI hardware exists.
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+# libata: the CompactFlash appears as a SCSI disk (/dev/sda).
+CONFIG_ATA=y
+CONFIG_ATA_SFF=y
+CONFIG_ATA_BMDMA=y
+# VIA 82C686B (PCM-3370), AMD CS5536 (Geode), Intel PIIX (QEMU), legacy fallback.
+CONFIG_PATA_VIA=y
+CONFIG_PATA_CS5536=y
+CONFIG_PATA_AMD=y
+CONFIG_ATA_PIIX=y
+CONFIG_ATA_GENERIC=y
+CONFIG_PATA_LEGACY=n
+# MBR partitions; FAT only for the boot partition and USB sticks.
+CONFIG_MSDOS_PARTITION=y
+# ext4 for root and data: journalling survives sudden power cuts.
+CONFIG_EXT4_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+
+# --- Consoles and serial ports -----------------------------------------------
+CONFIG_TTY=y
+# VGA console for a monitor, serial console for maintenance. Eight UARTs: PC104
+# boards often carry more than two ports.
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_VGA_CONSOLE=y
+CONFIG_UNIX98_PTYS=y
+# PC-compatible UARTs, also used for the console.
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_8250_NR_UARTS=8
+CONFIG_SERIAL_8250_RUNTIME_UARTS=8
+CONFIG_SERIAL_8250_PNP=y
+CONFIG_PNP=y
+
+# --- Analyser I/O ------------------------------------------------------------
+# /dev/port: spotsulf drives the ISA I/O board at 0x300 through it (no driver
+# in the kernel for that board). Required, and root only.
+CONFIG_DEVPORT=y
+# The keypad of the analyser is seen as a keyboard.
+CONFIG_INPUT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_INPUT_KEYBOARD=y
+CONFIG_KEYBOARD_ATKBD=y
+CONFIG_SERIO_I8042=y
+# SMBus of the VIA chipset, and the battery-backed clock.
+CONFIG_I2C=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_VIAPRO=y
+# The clock is set from the battery-backed RTC at boot: no network is needed.
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_DRV_CMOS=y
+CONFIG_RTC_HCTOSYS=y
+
+# --- USB: CrystalFontz display (FTDI), USB keypads -----------------------------
+# UHCI is the VIA controller, OHCI and EHCI those of the CS5536.
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_USB_UHCI_HCD=y
+CONFIG_USB_OHCI_HCD=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_SERIAL=y
+CONFIG_USB_SERIAL_FTDI_SIO=y
+CONFIG_USB_ACM=y
+CONFIG_HID_SUPPORT=y
+CONFIG_HID=y
+CONFIG_USB_HID=y
+
+# --- Geode LX800 / CS5536 ----------------------------------------------------
+# geodewdt programs the CS5536 MFGPT and provides /dev/watchdog. The PCM-3370
+# watchdog is a plain I/O port that spotsulf drives itself.
+CONFIG_MFD_CS5535=y
+CONFIG_CS5535_MFGPT=y
+CONFIG_WATCHDOG=y
+CONFIG_GEODE_WDT=y
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_CS5535=y
+# Hardware entropy helps the SSH key generation at first boot.
+CONFIG_HW_RANDOM=y
+CONFIG_HW_RANDOM_GEODE=y
+CONFIG_HW_RANDOM_VIA=y
+# Watchdog usable under QEMU, to test the /dev/watchdog path.
+CONFIG_I6300ESB_WDT=y
+
+# --- Network -----------------------------------------------------------------
+CONFIG_NET=y
+# PACKET is needed by the DHCP client, UNIX sockets by syslog.
+CONFIG_PACKET=y
+CONFIG_UNIX=y
+# IPv4 only: the plant networks of the fleet do not use IPv6.
+CONFIG_INET=y
+CONFIG_IPV6=n
+CONFIG_NETDEVICES=y
+CONFIG_ETHERNET=y
+# One driver per controller that either board family may carry.
+CONFIG_NET_VENDOR_REALTEK=y
+CONFIG_8139CP=y
+CONFIG_8139TOO=y
+CONFIG_NET_VENDOR_VIA=y
+CONFIG_VIA_RHINE=y
+CONFIG_NET_VENDOR_INTEL=y
+CONFIG_E100=y
+CONFIG_NET_VENDOR_NATSEMI=y
+CONFIG_NATSEMI=y
+
+# --- Hardening that costs nothing on this hardware ----------------------------
+# No /dev/mem at all: spotsulf needs /dev/port only.
+# CONFIG_DEVMEM is not set
+# Detects stack overflows in kernel code at a negligible cost.
+CONFIG_STACKPROTECTOR=y
+CONFIG_STACKPROTECTOR_STRONG=y
+# CONFIG_MODULES is not set

@@ -1,0 +1,201 @@
+# Build the image, boot it on an emulated Pentium, and publish it on tags.
+#
+# The kernel and each userland package are independent builds: they run on
+# parallel runners (matrix), then one job assembles and tests the image.
+name: CI
+
+# Every push and pull request builds and tests; only v*.*.* tags publish.
+on:
+  push:
+    branches: [main]
+    # Semantic version tags are the release trigger.
+    tags: ["v*.*.*"]
+  pull_request:
+  # Manual run, for example after a runner image update.
+  workflow_dispatch:
+
+# Read-only by default; the release job widens it for itself.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push makes a branch build obsolete; a release is never interrupted.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+# Flow: check -> component (4 runners in parallel) -> image -> release (tags).
+# Components reach the image job as workflow artifacts. Nothing is cached: each
+# build starts from the pinned sources, and the longest one takes a few minutes.
+jobs:
+  # Cheap checks first: no runner time is spent on an inconsistent commit.
+  check:
+    # Takes seconds and needs no toolchain: pins, tag consistency and linters.
+    name: Check pins and scripts
+    # The same distribution as Dockerfile.build. x86_64 is required: syslinux does
+    # not exist for arm64.
+    runs-on: ubuntu-26.04
+    steps:
+      # persist-credentials is off in every job: no build step needs to push.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A tag must match VERSION and the changelog before anything is built.
+      - name: Check pins
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then scripts/check-pins.sh "$GITHUB_REF_NAME"
+          else scripts/check-pins.sh; fi
+      # The boot scripts run on BusyBox ash, hence the POSIX "sh" dialect.
+      - name: Lint the scripts
+        run: |
+          shellcheck -x -P SCRIPTDIR scripts/*.sh
+          shellcheck -s sh rootfs/overlay/etc/init.d/* rootfs/overlay/usr/share/udhcpc/default.script
+
+  # One runner per component. fail-fast is off so that one broken package does
+  # not hide the state of the others.
+  component:
+    # Each leg installs the toolchain itself: the runners share nothing, so a
+    # component can be rerun alone.
+    name: Build ${{ matrix.component }}
+    needs: check
+    runs-on: ubuntu-26.04
+    # A hung download or build must not hold a runner for the default six hours.
+    timeout-minutes: 60
+    # Adding a component means adding it to this list and writing its script.
+    strategy:
+      # See the job comment above: report every broken component in one run.
+      fail-fast: false
+      matrix:
+        component: [kernel, busybox, dropbear, e2fsprogs]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same package list as Dockerfile.build.
+      - name: Install host packages
+        run: sudo sh scripts/install-build-deps.sh
+      # The sha256 pin protects the content; the attestation check below also
+      # proves that the pinned archive was built by the toolchain's own CI.
+      # Needed for the disassembler of the final audit.
+      - name: Install the toolchain
+        env:
+          # gh needs a token even to read a public attestation.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . toolchain/versions.env
+          scripts/fetch-toolchain.sh --out "$RUNNER_TEMP/tc" --work "$RUNNER_TEMP/tc"
+          gh attestation verify "$RUNNER_TEMP"/tc/*.tar.xz --repo "$TOOLCHAIN_REPO"
+      # The toolchain environment is loaded in the step that uses it, because each
+      # step is a new shell.
+      - name: Build
+        run: |
+          . "$RUNNER_TEMP/tc/toolchain/env.sh"
+          scripts/build-${{ matrix.component }}.sh --out "$RUNNER_TEMP/out" --work "$RUNNER_TEMP/work"
+      # The kernel produces bzImage and its configuration, the others a tarball.
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The artifact name is what the image job selects by pattern.
+          name: component-${{ matrix.component }}
+          path: |
+            ${{ runner.temp }}/out/*.tar
+            ${{ runner.temp }}/out/bzImage
+            ${{ runner.temp }}/out/kernel.config
+          # An empty artifact would only be noticed in the next job.
+          if-no-files-found: error
+
+  # Assemble the image and boot it: nothing is published that did not start.
+  image:
+    name: Assemble and boot-test the image
+    needs: component
+    runs-on: ubuntu-26.04
+    # Mostly the emulated boot, which has its own shorter timeouts.
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install host packages
+        run: sudo sh scripts/install-build-deps.sh
+      - name: Install the toolchain
+        run: scripts/fetch-toolchain.sh --out "$RUNNER_TEMP/tc" --work "$RUNNER_TEMP/tc"
+      # merge-multiple puts the four artifacts side by side, the layout expected by
+      # assemble-rootfs.sh.
+      - name: Download the components
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Only the component artifacts; this job produces the "image" one.
+          pattern: component-*
+          merge-multiple: true
+          # Outside the checkout, so that build outputs never mix with sources.
+          path: ${{ runner.temp }}/components
+      # No application and no site files: the published image is generic. The kernel
+      # configuration is published for review.
+      - name: Assemble
+        run: |
+          . "$RUNNER_TEMP/tc/toolchain/env.sh"
+          scripts/assemble-rootfs.sh --components "$RUNNER_TEMP/components" \
+            --out "$RUNNER_TEMP/dist" --work "$RUNNER_TEMP/work"
+          cp "$RUNNER_TEMP/components/kernel.config" "$RUNNER_TEMP/dist/"
+      # The raw image is tested; the compressed file is what gets published.
+      - name: Boot test on an emulated Pentium
+        run: scripts/test-qemu.py "$RUNNER_TEMP/work/disk.img"
+      # Also available on branch builds, to try an image before tagging.
+      - name: Upload the image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Everything the release job needs is in this one artifact.
+          name: image
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  # Tags only. The kernel, BusyBox and e2fsprogs are GPL: their exact sources
+  # are attached to the release next to the binaries.
+  release:
+    # The only job allowed to write to the repository.
+    name: GitHub release
+    # Branch and pull request runs stop after the image job.
+    if: startsWith(github.ref, 'refs/tags/v')
+    # A tag run repeats the whole chain first: a release is never assembled from
+    # the artifacts of an earlier branch run.
+    needs: image
+    runs-on: ubuntu-26.04
+    permissions:
+      # Creating the release, and signing the attestation with the workflow identity.
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The very files that passed the boot test are released: nothing is rebuilt.
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          # All files of the release are gathered in this single directory.
+          path: dist
+      - name: Fetch the corresponding sources
+        # Same pins and checksum verification as the build jobs.
+        run: scripts/fetch-sources.sh dist
+      # Signed provenance: users can check that a file comes from this workflow.
+      - name: Attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          # One attestation covering every published file.
+          subject-path: dist/*
+      # Release notes are the changelog section of the tagged version.
+      # --verify-tag refuses to create a tag that does not exist.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Print the lines between the heading of this version and the next heading.
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md --verify-tag

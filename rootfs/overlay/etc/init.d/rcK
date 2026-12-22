@@ -1,0 +1,39 @@
+#!/bin/sh
+# Shutdown sequence, run by init before it signals the remaining processes.
+#
+# BusyBox init runs this script FIRST and only then sends SIGTERM to the other
+# programs. So the application is still running here: it must be stopped, and
+# waited for, before the data partition can be unmounted. Stopping it also makes
+# it halt the paper motors.
+
+# SIGTERM lets spotsulf stop the motors and close its files. It gets the same
+# 10 s as in its systemd unit before being killed.
+if pidof spotsulf >/dev/null; then
+  killall -TERM spotsulf
+  i=0
+  while pidof spotsulf >/dev/null && [ "$i" -lt 10 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if pidof spotsulf >/dev/null; then
+    echo "WARNING: spotsulf ignored SIGTERM for 10 s, killing it" >/dev/console
+    killall -KILL spotsulf
+    sleep 1
+  fi
+fi
+
+# The other writers, including SSH sessions that may hold files under /data.
+killall dropbear udhcpc ntpd syslogd klogd 2>/dev/null
+sleep 1
+sync
+
+# Report the outcome: a silent failure here means a file system to repair at the
+# next boot. If something still holds /data (a shell whose current directory is
+# there), a read-only remount still leaves it clean.
+if umount /data; then
+  echo "rootfs-stopped: data partition unmounted" >/dev/console
+elif mount -o remount,ro /data; then
+  echo "rootfs-stopped: data partition busy, remounted read-only" >/dev/console
+else
+  echo "ERROR: data partition still mounted read-write at shutdown" >/dev/console
+fi
