@@ -55,8 +55,9 @@ a model:
 | `ntp.conf` | first line is the NTP server; without it only the RTC is used |
 | `etc/spotsulf/spotsulf.toml` | application configuration |
 
-A root shell is always available on the first serial port (115200 8N1), without
-password: physical access to the board already gives full control.
+A root shell is available on the first serial port (115200 8N1). It asks for a
+password as soon as `/etc/shadow` has one: see [Security](docs/design.md#security).
+A monitor on the VGA output shows no message: see [Screen](docs/design.md#screen).
 
 ## Build
 
@@ -87,7 +88,8 @@ component sources and a signed build-provenance attestation. To release: update
 
 - Every ELF file is disassembled; an SSE, SSE2 or CMOV instruction fails the build.
 - The image must boot under `qemu-system-i386 -cpu pentium`, run the tools,
-  obtain a DHCP lease and accept an SSH key login.
+  obtain a DHCP lease and accept an SSH key login. Nothing may be written on its
+  screen, and its console must ask for a password once it has one.
 - The kernel build fails if a requested configuration option is dropped.
 
 QEMU is not the real board: check the ADC, relays, motors, display, keypad and

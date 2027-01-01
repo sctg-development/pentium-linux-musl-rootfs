@@ -6,13 +6,12 @@
 # The analyser application, restarted for ever by init.
 ::respawn:/etc/init.d/app-run
 
-# Maintenance shell on the first serial port. It does not ask for a password:
-# physical access to the board already gives full control (the CompactFlash can
-# be read on any PC), and a forgotten password would lock the technician out.
-ttyS0::respawn:/sbin/getty -n -l /bin/sh -L 115200 ttyS0 vt100
+# Maintenance console on the first serial port. It asks for a password when the
+# image has one: see init.d/console.
+ttyS0::respawn:/sbin/getty -n -l /etc/init.d/console -L 115200 ttyS0 vt100
 
 # Deliberately no shell on the VGA console (tty1): the keypad of the analyser is
-# a keyboard, and its keystrokes would be typed into a root shell.
+# a keyboard, and its keystrokes would be typed there. Nothing is shown there either.
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/etc/init.d/rcK

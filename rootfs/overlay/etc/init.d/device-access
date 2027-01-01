@@ -1,0 +1,16 @@
+#!/bin/sh
+# Give the application access to one device. The name is in DEVNAME, without /dev/.
+#
+# Run by rcS for the devices that exist at boot, then by "uevent" for each one
+# that appears later: a display or a keypad may be unplugged and plugged again
+# while the analyser measures. The kernel creates the nodes itself, for root only.
+case "${DEVNAME:-}" in
+  # I/O board, watchdog, USB display, keypads, and the serial ports of Modbus RTU.
+  # Not ttyS0, the maintenance console: the application has no reason to read
+  # what is typed there.
+  port | watchdog* | ttyUSB* | ttyACM* | ttyS[1-9] | input/event*) ;;
+  *) exit 0 ;;
+esac
+# The event of a device that is removed comes here too: it has no node any more.
+[ -c "/dev/$DEVNAME" ] || exit 0
+chown root:analysis "/dev/$DEVNAME" && chmod 660 "/dev/$DEVNAME"
