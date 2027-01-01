@@ -14,7 +14,9 @@ The image file is modified (QEMU snapshot mode is used to avoid that).
 import argparse
 import os
 import re
+import secrets
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -115,6 +117,16 @@ def checks(console):
          "echo starts=$(grep -c 'starting pid.*app-run' /var/log/messages)", r"starts=[0-3]\b"),
         ("e2fsck runs", "e2fsck -V 2>&1", r"e2fsck 1\."),
         ("dropbear runs", "dropbear -V 2>&1", r"Dropbear v"),
+        # A second console would show the messages of the kernel to a visitor.
+        ("messages on the serial port only", "echo consoles=$(cut -d' ' -f1 /proc/consoles)", r"consoles=ttyS0\s"),
+        ("graphic mode of the screen", "cat /sys/class/graphics/fb0/virtual_size", r"800,600"),
+        # What the application opens, and what it must not read.
+        ("devices of the application",
+         "stat -c '%G %a %n' /dev/port /dev/watchdog /dev/input/event0", r"(?s)(analysis 660 \S+\s+){3}"),
+        ("the maintenance console is not one of them", "stat -c '%G' /dev/ttyS0", r"^(?s:.*)\broot\b"),
+        ("/dev/null is open to everybody", "setuidgid analysis sh -c 'echo x >/dev/null && id -un'", r"analysis"),
+        # Without the rights written in its file, a program of this user has no way to the hardware.
+        ("no hardware without the rights", "setuidgid analysis dd if=/dev/port bs=1 count=1 2>&1 | cat", r"not permitted"),
         ("DHCP lease", "sleep 5; ifconfig eth0", r"inet addr:10\.0\.2\."),
     ]
     for description, command, expected in table:
@@ -146,6 +158,60 @@ def ssh_login(console, port, tmp):
     print(f"ok  SSH public key login (rootfs {result.stdout.strip()})")
 
 
+def screen(monitor, tmp):
+    """Look at the VGA output: graphic mode, and nothing written on it.
+
+    ``monitor`` is the path of the QEMU monitor socket. The image has no picture,
+    which the maker of an instrument adds: every pixel must be black.
+    """
+    # The monitor writes the file; its prompt comes back when this is done.
+    picture = os.path.join(tmp, "screen.ppm")
+    with socket.socket(socket.AF_UNIX) as link:
+        link.connect(monitor)
+        link.settimeout(20)
+        link.sendall(f"screendump {picture}\n".encode())
+        answer = b""
+        while answer.count(b"(qemu) ") < 2:
+            answer += link.recv(4096)
+    with open(picture, "rb") as file:
+        # Binary PPM: format, size, largest value, then three bytes for each pixel.
+        kind, size, _, pixels = file.read().split(b"\n", 3)
+    if kind != b"P6" or size != b"800 600":
+        raise SystemExit(f"boot test FAILED: screen {kind!r} {size!r}")
+    lit = len(pixels) - pixels.count(0)
+    if lit:
+        raise SystemExit(f"boot test FAILED: {lit} bytes of the screen are not black")
+    print("ok  nothing is written on the screen")
+
+
+def password(console):
+    """Give root a password, as the maker of an instrument does, and log in with it.
+
+    The shell was open until now. It must close by itself: a card that keeps an open
+    console although it has a password would only be noticed by an intruder.
+    """
+    # New at each run: a fixed one in a public repository could end up on a real card.
+    word_of_the_run = secrets.token_hex(12)
+    # The root is read-only on purpose; "-snapshot" throws this change away.
+    status, _ = console.run(f"mount -o remount,rw / && echo 'root:{word_of_the_run}' | chpasswd -c sha512 && mount -o remount,ro /")
+    if status != 0:
+        console.fail("the password of the test could not be set")
+
+    def answer(text):
+        """Type one line, without waiting for a result."""
+        console._read = len(console.log)
+        os.write(console.process.stdin.fileno(), text.encode() + b"\n")
+
+    answer("exit")
+    for word, expected in (("wrong", r"[Ll]ogin incorrect"), (word_of_the_run, r"~ # |/ # ")):
+        console.wait_for(r"login: ", 60)
+        answer("root")
+        console.wait_for(r"assword: ", 60)
+        answer(word)
+        console.wait_for(expected, 60)
+    print("ok  the serial console asks for the password, and refuses a wrong one")
+
+
 def shutdown(console):
     """Reboot and check that a busy application does not prevent the unmount.
 
@@ -172,6 +238,9 @@ def main():
     parser.add_argument("image", help="raw disk image")
     parser.add_argument("--timeout", type=int, default=300, help="seconds allowed to boot")
     args = parser.parse_args()
+    # Socket of the monitor, which takes the picture of the screen.
+    folder = tempfile.mkdtemp()
+    monitor = os.path.join(folder, "monitor")
     # A random free port lets several tests run on the same machine.
     port = free_port()
     qemu = [
@@ -180,7 +249,7 @@ def main():
         # TSC and PIT disagree, the kernel discards the TSC at calibration and
         # the high resolution timers cannot start.
         "-icount", "shift=auto",
-        "-serial", "stdio", "-monitor", "none", "-no-reboot", "-snapshot",
+        "-serial", "stdio", "-monitor", f"unix:{monitor},server=on,wait=off", "-no-reboot", "-snapshot",
         "-drive", f"file={args.image},format=raw,if=ide",
         # The PCM-3370 has an RTL8139; i6300esb provides a testable watchdog.
         "-nic", f"user,model=rtl8139,hostfwd=tcp:127.0.0.1:{port}-:22",
@@ -199,12 +268,15 @@ def main():
             # Serial checks first; SSH needs the network configured by then.
             checks(console)
             with tempfile.TemporaryDirectory() as tmp:
+                screen(monitor, tmp)
                 ssh_login(console, port, tmp)
+            password(console)
             # Last: the machine is gone afterwards.
             shutdown(console)
         # Always stop the emulator, also when a check raised.
         finally:
             process.kill()
+            shutil.rmtree(folder)
     print("boot test passed")
 
 

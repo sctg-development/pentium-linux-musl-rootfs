@@ -23,7 +23,7 @@ if pidof spotsulf >/dev/null; then
 fi
 
 # The other writers, including SSH sessions that may hold files under /data.
-killall dropbear udhcpc ntpd syslogd klogd 2>/dev/null
+killall dropbear udhcpc ntpd uevent syslogd klogd 2>/dev/null
 sleep 1
 sync
 

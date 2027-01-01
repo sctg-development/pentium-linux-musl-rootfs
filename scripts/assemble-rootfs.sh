@@ -31,7 +31,7 @@ parse_args "${rest[@]}"
 require_toolchain
 [ -d "$COMPONENTS" ] || die "--components DIR is required"
 # Fail before doing any work when the host lacks an image tool.
-for tool in mke2fs mkfs.vfat mcopy sfdisk syslinux fakeroot xz; do
+for tool in mke2fs debugfs mkfs.vfat mcopy sfdisk syslinux fakeroot xz; do
   command -v "$tool" >/dev/null 2>&1 || die "host tool missing: $tool"
 done
 mbr=/usr/lib/syslinux/mbr/mbr.bin
@@ -93,6 +93,9 @@ truncate -s "${boot_mb}M" "$parts/boot.img"
 mkfs.vfat -F 16 -n BOOT "$parts/boot.img" >/dev/null
 mcopy -i "$parts/boot.img" "$COMPONENTS/bzImage" ::vmlinuz
 mcopy -i "$parts/boot.img" "$REPO_ROOT/config/syslinux.cfg" ::syslinux.cfg
+# Form feed: clears the screen (config/syslinux.cfg).
+printf '\014' >"$WORK/clear.msg"
+mcopy -i "$parts/boot.img" "$WORK/clear.msg" ::clear.msg
 syslinux --install "$parts/boot.img"
 
 # ext4 partitions are populated from directories (-d). fakeroot records root as
@@ -104,6 +107,17 @@ make_ext4() {
   fakeroot sh -c 'chown -R 0:0 "$1" && mke2fs -q -t ext4 -L "$2" -d "$1" "$3"' _ "$dir" "$label" "$file"
 }
 make_ext4 root "$tree" "$root_mb" "$parts/root.img"
+if [ -n "$APP" ]; then
+  # The two rights of the application (docs/design.md), as the kernel stores them:
+  # version 2 with the "effective" flag, then permitted and inheritable, low words
+  # first. 0x20400 is CAP_SYS_RAWIO (17) and CAP_NET_BIND_SERVICE (10).
+  # Written in the image: fakeroot and tar do not carry this attribute.
+  printf '\001\000\000\002\000\004\002\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$WORK/rights"
+  debugfs -w -R "ea_set -f $WORK/rights /usr/local/bin/spotsulf security.capability" "$parts/root.img" 2>/dev/null
+  # debugfs always exits with 0: ask for the attribute instead.
+  debugfs -R "ea_list /usr/local/bin/spotsulf" "$parts/root.img" 2>/dev/null | grep -q security.capability \
+    || die "cannot give its rights to the application"
+fi
 make_ext4 data "$data" "$data_mb" "$parts/data.img"
 
 # Partition table. The first partition starts at 1 MiB; "label-id" is the disk

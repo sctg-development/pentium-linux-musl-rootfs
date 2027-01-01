@@ -86,14 +86,17 @@ CONFIG_PATA_LEGACY=n
 CONFIG_MSDOS_PARTITION=y
 # ext4 for root and data: journalling survives sudden power cuts.
 CONFIG_EXT4_FS=y
+# The two rights of the application are written in its file (capabilities).
+CONFIG_EXT4_FS_SECURITY=y
 CONFIG_VFAT_FS=y
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 
 # --- Consoles and serial ports -----------------------------------------------
 CONFIG_TTY=y
-# VGA console for a monitor, serial console for maintenance. Eight UARTs: PC104
-# boards often carry more than two ports.
+# Serial console for maintenance. The virtual terminals stay for the keypad; they
+# are not shown (see "Screen"). Eight UARTs: PC104 boards often carry more than
+# two ports.
 CONFIG_VT=y
 CONFIG_VT_CONSOLE=y
 CONFIG_VGA_CONSOLE=y
@@ -106,9 +109,19 @@ CONFIG_SERIAL_8250_RUNTIME_UARTS=8
 CONFIG_SERIAL_8250_PNP=y
 CONFIG_PNP=y
 
+# --- Screen ------------------------------------------------------------------
+# One picture on the VGA output. The mode is set by the video BIOS (vga= in
+# syslinux.cfg), so that one driver serves the video chips of both boards.
+# FRAMEBUFFER_CONSOLE stays off on purpose: no text can then appear on it.
+CONFIG_FB=y
+CONFIG_FB_DEVICE=y
+CONFIG_FB_VESA=y
+# CONFIG_FRAMEBUFFER_CONSOLE is not set
+# CONFIG_LOGO is not set
+
 # --- Analyser I/O ------------------------------------------------------------
 # /dev/port: spotsulf drives the ISA I/O board at 0x300 through it (no driver
-# in the kernel for that board). Required, and root only.
+# in the kernel for that board). Required, and only with CAP_SYS_RAWIO.
 CONFIG_DEVPORT=y
 # The keypad of the analyser is seen as a keyboard.
 CONFIG_INPUT=y

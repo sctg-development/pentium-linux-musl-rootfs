@@ -16,6 +16,20 @@ mount -t tmpfs -o mode=755,size=4m tmpfs /run
 mount -t tmpfs -o mode=755,size=8m tmpfs /var/log
 hostname -F /etc/hostname
 
+# --- Screen -------------------------------------------------------------------
+# Neither the program nor the picture is part of this repository: the maker of an
+# instrument adds them. In the background: the measurement must not wait for it.
+if [ -x /usr/local/bin/boot-screen ]; then
+  /usr/local/bin/boot-screen /usr/local/share/boot-screen/picture.png 2>/run/boot-screen.log &
+fi
+
+# --- Devices of the application -------------------------------------------------
+# The listener first: a device that appears during the loop is then not missed.
+uevent /etc/init.d/device-access >/dev/null 2>&1 &
+for node in /dev/port /dev/watchdog* /dev/ttyUSB* /dev/ttyACM* /dev/ttyS[1-9] /dev/input/event*; do
+  DEVNAME="${node#/dev/}" /etc/init.d/device-access
+done
+
 # Logs go to memory only, to spare the CompactFlash.
 syslogd -s 200 -b 2
 klogd
@@ -36,6 +50,9 @@ if [ -z "$data_dev" ] || ! mount -t ext4 -o noatime,nosuid,nodev "$data_dev" /da
 fi
 mkdir -p /data/etc/spotsulf /data/var/spotsulf /data/dropbear /data/ssh
 chmod 700 /data/ssh /data/dropbear
+# Readings, calibration and settings belong to the application, also on a card
+# made when it ran as root. Its configuration stays out of its reach.
+chown -R analysis:analysis /data/var/spotsulf
 
 # --- Network ------------------------------------------------------------------
 # /data/network.conf may set ADDRESS, NETMASK and GATEWAY for a fixed address;

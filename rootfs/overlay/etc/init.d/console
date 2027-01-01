@@ -1,0 +1,10 @@
+#!/bin/sh
+# Maintenance console on the first serial port, started by getty.
+#
+# The published image holds no password, hence no way to log in: the shell is then
+# open, as it must be to prepare and test a card. As soon as /etc/shadow has the
+# password of root, which the maker of an instrument adds, the console asks for it.
+if grep -q '^root:[*!]*:' /etc/shadow; then
+  exec /bin/sh
+fi
+exec /bin/login
