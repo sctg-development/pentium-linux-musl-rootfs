@@ -3,7 +3,7 @@
 All notable changes to this image are documented here. The project follows
 [Semantic Versioning](https://semver.org).
 
-## [0.2.0] - not published
+## [0.2.0] - 2027-01-02
 
 - The application runs as the user `analysis`, with two rights only
   (`CAP_SYS_RAWIO`, `CAP_NET_BIND_SERVICE`). **An application that is added to the
